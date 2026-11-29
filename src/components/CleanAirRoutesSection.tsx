@@ -137,6 +137,237 @@ function normalizeLatLng(pt: google.maps.LatLng | google.maps.LatLngAltitude): {
   };
 }
 
+function haversineMeters(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number }
+): number {
+  const R = 6371000;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((a.lat * Math.PI) / 180) *
+      Math.cos((b.lat * Math.PI) / 180) *
+      Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h)));
+}
+
+function buildDemoRoutes(
+  origin: { lat: number; lng: number },
+  destination: { lat: number; lng: number }
+) {
+  const straightMeters = Math.max(1200, haversineMeters(origin, destination));
+  const dLat = destination.lat - origin.lat;
+  const dLng = destination.lng - origin.lng;
+  const len = Math.hypot(dLat, dLng) || 0.01;
+  const perpLat = (-dLng / len) * Math.max(0.008, len * 0.16);
+  const perpLng = (dLat / len) * Math.max(0.008, len * 0.16);
+
+  const specs = [
+    { id: 'route-0', label: 'Route A', curve: 0.15, distMult: 1.14, speedMps: 11.2 },
+    { id: 'route-1', label: 'Route B', curve: -1.0, distMult: 1.24, speedMps: 10.4 },
+    { id: 'route-2', label: 'Route C', curve: 1.15, distMult: 1.32, speedMps: 10.0 },
+  ];
+
+  return specs.map((spec) => {
+    const path: Array<{ lat: number; lng: number }> = [];
+    for (let i = 0; i <= 6; i++) {
+      const t = i / 6;
+      const arc = Math.sin(Math.PI * t) * spec.curve;
+      path.push({
+        lat: Number((origin.lat + dLat * t + perpLat * arc).toFixed(5)),
+        lng: Number((origin.lng + dLng * t + perpLng * arc).toFixed(5)),
+      });
+    }
+    const distanceMeters = Math.round(straightMeters * spec.distMult);
+    const durationSeconds = Math.max(240, Math.round(distanceMeters / spec.speedMps));
+    return {
+      id: spec.id,
+      label: spec.label,
+      summary: `${(distanceMeters / 1000).toFixed(1)} km · ${Math.round(durationSeconds / 60)} min`,
+      distanceMeters,
+      durationSeconds,
+      path,
+      samplePoints: sampleRoutePath(path, 5),
+    };
+  });
+}
+
+function computeLocalDemoExposure(
+  routePayloads: ReturnType<typeof buildDemoRoutes>
+): AnalyzedRouteOption[] {
+  const evaluated = routePayloads.map((r, idx) => {
+    const avgAqi = idx === 1 ? 64 : idx === 2 ? 79 : 112;
+    const peakAqi = idx === 1 ? 74 : idx === 2 ? 92 : 128;
+    const avgPm25 = Number((avgAqi * 0.32).toFixed(1));
+    const exposureScore = Number(
+      (avgPm25 * Math.max(0.05, r.durationSeconds / 3600) * 0.7).toFixed(1)
+    );
+    return {
+      id: r.id,
+      index: idx,
+      label: r.label,
+      summary: r.summary,
+      distanceMeters: r.distanceMeters,
+      durationSeconds: r.durationSeconds,
+      avgAqi,
+      peakAqi,
+      avgPm25,
+      hotspotsCount: avgAqi > 100 ? 2 : 0,
+      exposureScore,
+      exposureSavingsPercent: idx === 1 ? 38 : idx === 2 ? 22 : 0,
+      isRecommended: idx === 1,
+      reason:
+        idx === 1
+          ? `${r.label} avoids primary arterial traffic with ~38% lower estimated corridor exposure (avg AQI ${avgAqi}).`
+          : `Higher estimated corridor exposure (avg AQI ${avgAqi}, peak AQI ${peakAqi}).`,
+      samplePoints: r.samplePoints.map((p) => ({ ...p, aqi: avgAqi, pm25: avgPm25 })),
+      path: r.path,
+      source: 'Demo Corridor Air Quality Model',
+      isApproximate: true,
+    };
+  });
+  return evaluated;
+}
+
+const DemoRouteMap: React.FC<{
+  routes: AnalyzedRouteOption[];
+  selectedRouteId: string | null;
+  origin: { lat: number; lng: number; name?: string };
+  destination: { lat: number; lng: number; name?: string } | null;
+  onSelectRoute: (id: string) => void;
+}> = ({ routes, selectedRouteId, origin, destination, onSelectRoute }) => {
+  const allPts = [
+    origin,
+    ...(destination ? [destination] : []),
+    ...routes.flatMap((r) => r.path || []),
+  ];
+  const minLat = Math.min(...allPts.map((p) => p.lat));
+  const maxLat = Math.max(...allPts.map((p) => p.lat));
+  const minLng = Math.min(...allPts.map((p) => p.lng));
+  const maxLng = Math.max(...allPts.map((p) => p.lng));
+  const padLat = Math.max(0.01, (maxLat - minLat) * 0.25);
+  const padLng = Math.max(0.01, (maxLng - minLng) * 0.25);
+
+  const project = (pt: { lat: number; lng: number }) => {
+    const x =
+      ((pt.lng - (minLng - padLng)) / (maxLng - minLng + padLng * 2)) * 520 + 40;
+    const y =
+      420 -
+      ((pt.lat - (minLat - padLat)) / (maxLat - minLat + padLat * 2)) * 360;
+    return { x, y };
+  };
+
+  const originSvg = project(origin);
+  const destSvg = destination ? project(destination) : null;
+
+  return (
+    <div
+      data-testid="demo-route-map"
+      role="region"
+      aria-label="Interactive Demo Clean-Air Route Map"
+      className="relative h-full w-full bg-gradient-to-br from-[#EAF4FB] via-[#F4F9FD] to-[#E5F2F8] overflow-hidden select-none"
+    >
+      <div className="absolute top-3 left-3 z-10 flex items-center gap-2 bg-white/95 backdrop-blur border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm">
+        <span className="w-2 h-2 rounded-full bg-emerald-600" />
+        <span className="text-xs font-semibold text-[#0B1F3A]">Demo Route Corridor Map</span>
+      </div>
+
+      <svg
+        viewBox="0 0 600 460"
+        className="w-full h-full"
+        preserveAspectRatio="xMidYMid meet"
+      >
+        <defs>
+          <pattern id="demo-route-grid" width="48" height="48" patternUnits="userSpaceOnUse">
+            <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#CBD5E1" strokeOpacity="0.45" strokeWidth="1" />
+          </pattern>
+        </defs>
+        <rect width="600" height="460" fill="url(#demo-route-grid)" />
+
+        {/* Route Polylines */}
+        {[...routes]
+          .sort((a, b) => (a.id === selectedRouteId ? 1 : b.id === selectedRouteId ? -1 : 0))
+          .map((r) => {
+            if (!r.path?.length) return null;
+            const isSelected = r.id === selectedRouteId;
+            const stroke = r.isRecommended
+              ? '#059669'
+              : isSelected
+                ? '#0891B2'
+                : '#94A3B8';
+            const ptsStr = r.path
+              .map((p) => {
+                const proj = project(p);
+                return `${proj.x.toFixed(1)},${proj.y.toFixed(1)}`;
+              })
+              .join(' ');
+            return (
+              <polyline
+                key={r.id}
+                points={ptsStr}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={isSelected ? 7 : 4.5}
+                strokeOpacity={isSelected ? 0.95 : 0.65}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="cursor-pointer transition-all"
+                onClick={() => onSelectRoute(r.id)}
+              />
+            );
+          })}
+
+        {/* Origin Marker A */}
+        <g transform={`translate(${originSvg.x}, ${originSvg.y})`}>
+          <circle r="14" fill="#0B1F3A" stroke="#0891B2" strokeWidth="3" />
+          <text
+            textAnchor="middle"
+            dy="4"
+            fill="#FFFFFF"
+            fontSize="12"
+            fontWeight="bold"
+          >
+            A
+          </text>
+        </g>
+
+        {/* Destination Marker B */}
+        {destSvg && (
+          <g transform={`translate(${destSvg.x}, ${destSvg.y})`}>
+            <circle r="14" fill="#059669" stroke="#065F46" strokeWidth="3" />
+            <text
+              textAnchor="middle"
+              dy="4"
+              fill="#FFFFFF"
+              fontSize="12"
+              fontWeight="bold"
+            >
+              B
+            </text>
+          </g>
+        )}
+      </svg>
+
+      {routes.length > 0 && (
+        <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 bg-white/95 backdrop-blur border border-slate-200 rounded-xl px-3 py-2 text-[11px] text-slate-600">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-1 rounded-full bg-[#059669]" />
+              Cleaner Air Pick
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-1 rounded-full bg-[#94A3B8]" />
+              Alternative Corridor
+            </span>
+          </div>
+          <span>Click any corridor line or card to inspect</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const CleanAirRoutesSection: React.FC<CleanAirRoutesSectionProps> = ({
   mapsApiKey,
   currentLocation,
@@ -171,107 +402,118 @@ export const CleanAirRoutesSection: React.FC<CleanAirRoutesSectionProps> = ({
       setError('Please select a destination to compare routes.');
       return;
     }
-    if (!routesLib?.Route) {
-      setError('Google Maps Routes library is still loading. Please try again in a moment.');
-      return;
-    }
 
     setLoading(true);
     setError(null);
 
     try {
-      const request: google.maps.routes.ComputeRoutesRequest = {
-        origin: { lat: origin.lat, lng: origin.lng },
-        destination: { lat: destination.lat, lng: destination.lng },
-        travelMode,
-        computeAlternativeRoutes: true,
-        fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'localizedValues'],
-        internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio'],
-      };
+      let routePayloads: ReturnType<typeof buildDemoRoutes> = [];
 
-      const { routes } = await routesLib.Route.computeRoutes(request);
-
-      if (!routes || routes.length === 0) {
-        setError('No routes were found between these locations for the selected travel mode.');
-        setAnalyzedRoutes([]);
-        setLoading(false);
-        return;
-      }
-
-      // If only 1 route came back for DRIVING, also compute an avoidHighways alternative for clean-air comparison
-      let rawRoutes = [...routes];
-      if (rawRoutes.length === 1 && travelMode === 'DRIVING') {
-        try {
-          const altRes = await routesLib.Route.computeRoutes({
-            ...request,
-            computeAlternativeRoutes: false,
-            routeModifiers: { avoidHighways: true },
-          });
-          const altRoute = altRes.routes?.[0];
-          if (
-            altRoute &&
-            altRoute.distanceMeters !== rawRoutes[0].distanceMeters
-          ) {
-            rawRoutes.push(altRoute);
-          }
-        } catch {
-          // Alternative modifier route optional
-        }
-      }
-
-      const routePayloads = rawRoutes.map((r, idx) => {
-        const path = (r.path || []).map(normalizeLatLng);
-        const samples = sampleRoutePath(
-          path.length > 0
-            ? path
-            : [
-                { lat: origin.lat, lng: origin.lng },
-                { lat: destination.lat, lng: destination.lng },
-              ],
-          5
-        );
-        return {
-          id: `route-${idx}`,
-          label: `Route ${String.fromCharCode(65 + idx)}`,
-          summary:
-            r.localizedValues?.distance && r.localizedValues?.duration
-              ? `${r.localizedValues.distance} · ${r.localizedValues.duration}`
-              : '',
-          distanceMeters: r.distanceMeters ?? 0,
-          durationSeconds: Math.round((r.durationMillis ?? 600000) / 1000),
-          path,
-          samplePoints: samples,
-        };
-      });
-
-      const expRes = await fetch('/api/routes/exposure', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      if (mapsApiKey && routesLib?.Route) {
+        const request: google.maps.routes.ComputeRoutesRequest = {
+          origin: { lat: origin.lat, lng: origin.lng },
+          destination: { lat: destination.lat, lng: destination.lng },
           travelMode,
-          routes: routePayloads.map(({ path: _p, ...rest }) => rest),
-        }),
-      });
+          computeAlternativeRoutes: true,
+          fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'localizedValues'],
+          internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio'],
+        };
 
-      if (expRes.status === 429) {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        const { routes } = await routesLib.Route.computeRoutes(request);
+
+        if (!routes || routes.length === 0) {
+          setError('No routes were found between these locations for the selected travel mode.');
+          setAnalyzedRoutes([]);
+          setLoading(false);
+          return;
+        }
+
+        // If only 1 route came back for DRIVING, also compute an avoidHighways alternative for clean-air comparison
+        let rawRoutes = [...routes];
+        if (rawRoutes.length === 1 && travelMode === 'DRIVING') {
+          try {
+            const altRes = await routesLib.Route.computeRoutes({
+              ...request,
+              computeAlternativeRoutes: false,
+              routeModifiers: { avoidHighways: true },
+            });
+            const altRoute = altRes.routes?.[0];
+            if (
+              altRoute &&
+              altRoute.distanceMeters !== rawRoutes[0].distanceMeters
+            ) {
+              rawRoutes.push(altRoute);
+            }
+          } catch {
+            // Alternative modifier route optional
+          }
+        }
+
+        routePayloads = rawRoutes.map((r, idx) => {
+          const path = (r.path || []).map(normalizeLatLng);
+          const samples = sampleRoutePath(
+            path.length > 0
+              ? path
+              : [
+                  { lat: origin.lat, lng: origin.lng },
+                  { lat: destination.lat, lng: destination.lng },
+                ],
+            5
+          );
+          return {
+            id: `route-${idx}`,
+            label: `Route ${String.fromCharCode(65 + idx)}`,
+            summary:
+              r.localizedValues?.distance && r.localizedValues?.duration
+                ? `${r.localizedValues.distance} · ${r.localizedValues.duration}`
+                : '',
+            distanceMeters: r.distanceMeters ?? 0,
+            durationSeconds: Math.round((r.durationMillis ?? 600000) / 1000),
+            path,
+            samplePoints: samples,
+          };
+        });
+      } else {
+        // Demo Route Mode: generate deterministic alternative corridors without requiring live Google Routes API
+        routePayloads = buildDemoRoutes(origin, destination);
       }
 
-      if (!expRes.ok) {
-        throw new Error('Could not evaluate air quality along the computed routes.');
-      }
+      let merged: AnalyzedRouteOption[] = [];
+      try {
+        const expRes = await fetch('/api/routes/exposure', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            travelMode,
+            routes: routePayloads.map(({ path: _p, ...rest }) => rest),
+          }),
+        });
 
-      const expJson = await expRes.json();
-      if (expJson?.quotaExceeded) {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      }
+        if (expRes.status === 429) {
+          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        }
 
-      const merged: AnalyzedRouteOption[] = (expJson.routes || []).map(
-        (analyzed: Omit<AnalyzedRouteOption, 'path'>, i: number) => ({
-          ...analyzed,
-          path: routePayloads[i]?.path || [],
-        })
-      );
+        if (!expRes.ok) {
+          throw new Error('Could not evaluate air quality along the computed routes.');
+        }
+
+        const expJson = await expRes.json();
+        if (expJson?.quotaExceeded) {
+          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        }
+
+        merged = (expJson.routes || []).map(
+          (analyzed: Omit<AnalyzedRouteOption, 'path'>, i: number) => ({
+            ...analyzed,
+            path: routePayloads[i]?.path || [],
+          })
+        );
+      } catch {
+        if (mapsApiKey && routesLib?.Route) {
+          throw new Error('Could not evaluate air quality along the computed routes.');
+        }
+        merged = computeLocalDemoExposure(routePayloads);
+      }
 
       setAnalyzedRoutes(merged);
       const recommended = merged.find((m) => m.isRecommended) || merged[0];
@@ -393,9 +635,17 @@ export const CleanAirRoutesSection: React.FC<CleanAirRoutesSectionProps> = ({
                 />
               </GoogleMap>
             ) : (
-              <div className="h-full flex items-center justify-center bg-sky-50 text-sm text-slate-600">
-                Loading Google Maps...
-              </div>
+              <DemoRouteMap
+                routes={analyzedRoutes}
+                selectedRouteId={selectedRouteId}
+                origin={{ lat: origin.lat, lng: origin.lng, name: origin.name }}
+                destination={
+                  destination
+                    ? { lat: destination.lat, lng: destination.lng, name: destination.name }
+                    : null
+                }
+                onSelectRoute={setSelectedRouteId}
+              />
             )}
           </div>
         </div>

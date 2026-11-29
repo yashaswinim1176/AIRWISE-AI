@@ -11,13 +11,29 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const GMP_ATTRIBUTION_HEADER = 'gmp_mcp_codeassist_v1_aistudio';
 
+export function isGoogleMapsEnabled(): boolean {
+  return process.env.ENABLE_GOOGLE_MAPS === 'true';
+}
+
 function getMapsApiKey(): string {
+  if (!isGoogleMapsEnabled()) return '';
   return (
     process.env.GOOGLE_MAPS_API_KEY ||
     process.env.VITE_GOOGLE_MAPS_API_KEY ||
     ''
   ).trim();
 }
+
+const DEMO_CITIES = [
+  { id: 'demo-mandya', name: 'Mandya', area: 'Ashok Nagar', city: 'Mandya', country: 'India', formattedAddress: 'Mandya, Karnataka, India', lat: 12.5218, lng: 76.8951 },
+  { id: 'demo-maddur', name: 'Maddur', area: 'Maddur Town', city: 'Maddur', country: 'India', formattedAddress: 'Maddur, Karnataka, India', lat: 12.5847, lng: 77.0439 },
+  { id: 'demo-bengaluru', name: 'Bengaluru', area: 'MG Road', city: 'Bengaluru', country: 'India', formattedAddress: 'Bengaluru, Karnataka, India', lat: 12.9716, lng: 77.5946 },
+  { id: 'demo-mysuru', name: 'Mysuru', area: 'Sayyaji Rao Road', city: 'Mysuru', country: 'India', formattedAddress: 'Mysuru, Karnataka, India', lat: 12.2958, lng: 76.6394 },
+  { id: 'demo-ny', name: 'Manhattan, New York', area: 'Lower Manhattan', city: 'New York', country: 'United States', formattedAddress: 'New York, NY, USA', lat: 40.7128, lng: -74.006 },
+  { id: 'demo-london', name: 'London', area: 'Westminster', city: 'London', country: 'United Kingdom', formattedAddress: 'London, United Kingdom', lat: 51.5074, lng: -0.1278 },
+  { id: 'demo-delhi', name: 'New Delhi', area: 'Connaught Place', city: 'New Delhi', country: 'India', formattedAddress: 'New Delhi, Delhi, India', lat: 28.6139, lng: 77.209 },
+  { id: 'demo-mumbai', name: 'Mumbai', area: 'Bandra', city: 'Mumbai', country: 'India', formattedAddress: 'Mumbai, Maharashtra, India', lat: 19.076, lng: 72.8777 },
+];
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -32,7 +48,7 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function parseCoordinate(value: unknown, min: number, max: number): number | null {
+export function parseCoordinate(value: unknown, min: number, max: number): number | null {
   const num = Number(value);
   if (!Number.isFinite(num) || num < min || num > max) return null;
   return num;
@@ -76,7 +92,7 @@ function linearSubIndex(value: number, bps: Array<[number, number, number, numbe
   return 500;
 }
 
-function pm25ToAqi(pm25: number): number {
+export function pm25ToAqi(pm25: number): number {
   return linearSubIndex(pm25, [
     [0, 12.0, 0, 50],
     [12.1, 35.4, 51, 100],
@@ -100,7 +116,7 @@ function pm10ToUsAqi(pm10: number): number {
   ]);
 }
 
-function computeIndiaNaqi(pm25: number | null, pm10: number | null): number | null {
+export function computeIndiaNaqi(pm25: number | null, pm10: number | null): number | null {
   const subs: number[] = [];
   if (pm25 !== null && Number.isFinite(pm25)) {
     subs.push(
@@ -139,7 +155,7 @@ function uaqiToStandardEstimate(uaqi: number): number {
   return Math.round(301 + ((20 - clamped) / 20) * 199);
 }
 
-function extractStandardAqi(
+export function extractStandardAqi(
   indexes: any[],
   pm25Val: number | null,
   pm10Val: number | null = null,
@@ -185,6 +201,12 @@ interface CacheEntry<T> {
 const overviewCache = new Map<string, CacheEntry<any>>();
 const nearbyCache = new Map<string, CacheEntry<any>>();
 const reverseGeocodeCache = new Map<string, CacheEntry<any>>();
+
+export function clearServerCaches() {
+  overviewCache.clear();
+  nearbyCache.clear();
+  reverseGeocodeCache.clear();
+}
 
 function getCached<T>(cache: Map<string, CacheEntry<T>>, key: string, allowStale = false): T | null {
   const entry = cache.get(key);
@@ -238,7 +260,7 @@ function weatherCodeToText(code: number | null | undefined): string {
   return 'Cloudy';
 }
 
-function buildRuleBasedAssistantReply(message: string, context: any): string {
+export function buildRuleBasedAssistantReply(message: string, context: any): string {
   const q = message.toLowerCase();
   const aqi = Number(context?.aqi ?? 0);
   const pm25 = context?.pm25;
@@ -369,7 +391,7 @@ async function fetchOpenMeteoWeather(lat: number, lng: number) {
   return await res.json();
 }
 
-async function startServer() {
+export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
@@ -377,6 +399,7 @@ async function startServer() {
     res.json({
       ok: true,
       hasMapsKey: Boolean(getMapsApiKey()),
+      demoMapMode: !isGoogleMapsEnabled(),
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
     });
   });
@@ -384,6 +407,7 @@ async function startServer() {
   app.get('/api/config', (_req, res) => {
     res.json({
       mapsApiKey: getMapsApiKey(),
+      demoMapMode: !isGoogleMapsEnabled(),
     });
   });
 
@@ -491,6 +515,21 @@ async function startServer() {
       console.error('Fallback reverse geocoding failed:', err);
     }
 
+    const nearestDemo = DEMO_CITIES.find((c) => haversineKm(lat, lng, c.lat, c.lng) <= 15);
+    if (nearestDemo) {
+      return res.json({
+        lat,
+        lng,
+        name: `${nearestDemo.area}, ${nearestDemo.city}`,
+        area: nearestDemo.area,
+        city: nearestDemo.city,
+        country: nearestDemo.country,
+        formattedAddress: nearestDemo.formattedAddress,
+        source: 'Demo Regional Gazetteer',
+        quotaExceeded,
+      });
+    }
+
     return res.json({
       lat,
       lng,
@@ -575,13 +614,29 @@ async function startServer() {
           lng: item.longitude,
           source: 'Open-Meteo Geocoding',
         }));
-        return res.json({ results, quotaExceeded });
+        if (results.length > 0) {
+          return res.json({ results, quotaExceeded });
+        }
       }
     } catch (err) {
       console.error('Fallback geocode search failed:', err);
     }
 
-    return res.json({ results: [], quotaExceeded });
+    const qLower = q.toLowerCase();
+    const demoMatches = DEMO_CITIES.filter(
+      (c) =>
+        c.name.toLowerCase().includes(qLower) ||
+        c.formattedAddress.toLowerCase().includes(qLower)
+    ).map((c) => ({
+      id: c.id,
+      name: c.name,
+      formattedAddress: c.formattedAddress,
+      lat: c.lat,
+      lng: c.lng,
+      source: 'Demo City Directory',
+    }));
+
+    return res.json({ results: demoMatches, quotaExceeded });
   });
 
   app.get('/api/air-quality/overview', async (req, res) => {
@@ -1211,6 +1266,29 @@ async function startServer() {
       );
     }
 
+    if (points.length === 0) {
+      const baseSeed = Math.abs(Math.round((lat * 13 + lng * 7) * 10));
+      const deltas = [-28, -14, 18, 26, 42, -22, 12, -8];
+      points = coords.map((c, idx) => {
+        const aqi = Math.max(25, Math.min(240, 68 + (baseSeed % 45) + deltas[idx]));
+        const pm25 = Number((aqi * 0.34).toFixed(1));
+        const pm10 = Number((aqi * 0.72).toFixed(1));
+        return {
+          id: c.id,
+          name: c.directionLabel,
+          directionLabel: c.directionLabel,
+          lat: c.lat,
+          lng: c.lng,
+          aqi,
+          pm25,
+          pm10,
+          distanceKm: haversineKm(lat, lng, c.lat, c.lng),
+          source: 'Demo Regional Air Quality Grid',
+          isEstimate: true,
+        };
+      });
+    }
+
     const nearbyPayload = { points, quotaExceeded };
     if (points.length > 0) {
       setCached(nearbyCache, nearbyCacheKey, nearbyPayload, 5 * 60 * 1000);
@@ -1489,6 +1567,12 @@ ${JSON.stringify(context, null, 2)}`;
     }
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1514,7 +1598,9 @@ ${JSON.stringify(context, null, 2)}`;
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start AIRWISE AI server:', err);
-  process.exit(1);
-});
+if (!process.env.VITEST) {
+  startServer().catch((err) => {
+    console.error('Failed to start AIRWISE AI server:', err);
+    process.exit(1);
+  });
+}

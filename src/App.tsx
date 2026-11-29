@@ -433,10 +433,14 @@ function buildBaselineApproximateOverview(
   };
 }
 
+const GOOGLE_MAPS_ENABLED = import.meta.env.VITE_ENABLE_GOOGLE_MAPS === 'true';
+
 export default function App() {
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [mapsApiKey, setMapsApiKey] = useState<string>(
-    (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || ''
+    GOOGLE_MAPS_ENABLED
+      ? (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || ''
+      : ''
   );
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
@@ -508,9 +512,9 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handler);
   }, []);
 
-  // Load runtime Maps key if not bundled at build time
+  // Load runtime Maps key only if Google Maps integration is explicitly enabled
   useEffect(() => {
-    if (mapsApiKey) return;
+    if (!GOOGLE_MAPS_ENABLED || mapsApiKey) return;
     fetch('/api/config')
       .then((r) => r.json())
       .then((data) => {
@@ -816,6 +820,9 @@ export default function App() {
                 },
                 { enableHighAccuracy: true, maximumAge: 0 }
               );
+              if (settled && watchId !== null) {
+                navigator.geolocation.clearWatch(watchId);
+              }
             } catch {
               window.clearTimeout(timer);
               finish();

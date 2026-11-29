@@ -9,8 +9,12 @@ import {
 import {
   Layers,
   Loader2,
+  Minus,
   Navigation,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  X,
 } from 'lucide-react';
 import type {
   AirQualityOverview,
@@ -106,6 +110,280 @@ const MapController: React.FC<{
   }, [map, showHeatmap, mapsApiKey]);
 
   return null;
+};
+
+const DemoPollutionMap: React.FC<{
+  location: LocationInfo;
+  focusCenter: { lat: number; lng: number };
+  currentAqi: number;
+  overview: AirQualityOverview | null;
+  nearbyPoints: NearbyReadingPoint[];
+  showHeatmap: boolean;
+  selectedMarker: SelectedMarkerData | null;
+  onSelectMarker: (marker: SelectedMarkerData | null) => void;
+  onSelectLocation: (loc: SelectedLocationPayload) => void;
+}> = ({
+  location,
+  focusCenter,
+  currentAqi,
+  overview,
+  nearbyPoints,
+  showHeatmap,
+  selectedMarker,
+  onSelectMarker,
+  onSelectLocation,
+}) => {
+  const [zoomScale, setZoomScale] = useState<number>(1);
+
+  const projectPoint = (lat: number, lng: number) => {
+    const spanDeg = 0.14 / zoomScale;
+    const xPct = 50 + ((lng - focusCenter.lng) / spanDeg) * 44;
+    const yPct = 50 - ((lat - focusCenter.lat) / spanDeg) * 44;
+    return {
+      x: Math.max(8, Math.min(92, xPct)),
+      y: Math.max(10, Math.min(88, yPct)),
+    };
+  };
+
+  const currentPos = projectPoint(location.lat, location.lng);
+
+  return (
+    <div
+      data-testid="demo-pollution-map"
+      role="region"
+      aria-label="Interactive Demo Air Quality Map"
+      onClick={() => onSelectMarker(null)}
+      className="relative h-full w-full overflow-hidden bg-gradient-to-br from-[#EAF4FB] via-[#F2F8FD] to-[#E2F1F8] select-none"
+    >
+      {/* Subtle Demo Street & Park Grid */}
+      <svg
+        aria-hidden="true"
+        className="absolute inset-0 w-full h-full pointer-events-none"
+        viewBox="0 0 800 560"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <pattern id="demo-map-grid" width="64" height="64" patternUnits="userSpaceOnUse">
+            <path d="M 64 0 L 0 0 0 64" fill="none" stroke="#CBD5E1" strokeOpacity="0.45" strokeWidth="1" />
+          </pattern>
+        </defs>
+        <rect width="800" height="560" fill="url(#demo-map-grid)" />
+        {/* Parks & Greenbelts */}
+        <ellipse cx="210" cy="145" rx="95" ry="55" fill="#D1FAE5" fillOpacity="0.55" />
+        <ellipse cx="620" cy="390" rx="105" ry="62" fill="#D1FAE5" fillOpacity="0.5" />
+        {/* Waterway */}
+        <path
+          d="M -20 430 Q 220 350 420 410 T 830 340"
+          fill="none"
+          stroke="#BAE6FD"
+          strokeWidth="22"
+          strokeLinecap="round"
+        />
+        {/* Major Arterial Corridors */}
+        <path d="M 0 280 Q 380 250 800 295" fill="none" stroke="#FFFFFF" strokeWidth="7" strokeOpacity="0.85" />
+        <path d="M 390 0 Q 415 280 370 560" fill="none" stroke="#FFFFFF" strokeWidth="7" strokeOpacity="0.85" />
+        <path d="M 110 40 L 690 510" fill="none" stroke="#FFFFFF" strokeWidth="4" strokeOpacity="0.65" />
+      </svg>
+
+      {/* AQI Heatmap Radial Overlay */}
+      {showHeatmap &&
+        [
+          { lat: location.lat, lng: location.lng, aqi: currentAqi, key: 'heat-current' },
+          ...nearbyPoints.map((p) => ({ lat: p.lat, lng: p.lng, aqi: p.aqi, key: `heat-${p.id}` })),
+        ].map((pt) => {
+          const pos = projectPoint(pt.lat, pt.lng);
+          const color = getMapMarkerColor(pt.aqi).bg;
+          return (
+            <div
+              key={pt.key}
+              aria-hidden="true"
+              className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full pointer-events-none transition-all duration-300"
+              style={{
+                left: `${pos.x}%`,
+                top: `${pos.y}%`,
+                width: `${130 * zoomScale}px`,
+                height: `${130 * zoomScale}px`,
+                background: `radial-gradient(circle, ${color}44 0%, ${color}18 45%, transparent 72%)`,
+              }}
+            />
+          );
+        })}
+
+      {/* Demo Map Badge & Coordinates */}
+      <div className="absolute top-3 left-3 z-10 flex items-center gap-2 bg-white/95 backdrop-blur border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm">
+        <span className="w-2 h-2 rounded-full bg-cyan-600" />
+        <span className="text-xs font-semibold text-[#0B1F3A]">Demo Map View</span>
+        <span className="text-[11px] font-mono text-slate-500">
+          {focusCenter.lat.toFixed(3)}, {focusCenter.lng.toFixed(3)}
+        </span>
+      </div>
+
+      {/* Zoom Controls */}
+      <div
+        className="absolute top-3 right-3 z-10 flex flex-col bg-white/95 backdrop-blur border border-slate-200 rounded-xl shadow-sm overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={() => setZoomScale((z) => Math.min(1.8, Number((z + 0.25).toFixed(2))))}
+          aria-label="Zoom in map"
+          className="p-2 text-slate-700 hover:bg-slate-100 border-b border-slate-100 transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoomScale((z) => Math.max(0.7, Number((z - 0.25).toFixed(2))))}
+          aria-label="Zoom out map"
+          className="p-2 text-slate-700 hover:bg-slate-100 border-b border-slate-100 transition-colors"
+        >
+          <Minus className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoomScale(1)}
+          aria-label="Reset map zoom"
+          className="p-2 text-slate-700 hover:bg-slate-100 transition-colors"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Current Location Pin */}
+      <button
+        type="button"
+        data-testid="map-marker"
+        aria-label={`${location.name}${overview ? ` (AQI ${currentAqi})` : ''}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectMarker({
+            kind: 'current',
+            id: 'current-location',
+            name: location.name,
+            lat: location.lat,
+            lng: location.lng,
+            aqi: currentAqi,
+            pm25: overview?.current.pm25 ?? null,
+            pm10: overview?.current.pm10 ?? null,
+            source: overview?.current.source || 'Live Reading',
+            isEstimate: false,
+          });
+        }}
+        className="absolute -translate-x-1/2 -translate-y-1/2 z-20 group focus:outline-none"
+        style={{ left: `${currentPos.x}%`, top: `${currentPos.y}%` }}
+      >
+        <div className="px-2.5 py-1 rounded-full bg-[#0B1F3A] text-white border-2 border-cyan-400 shadow-md flex items-center gap-1.5 group-hover:scale-105 transition-transform">
+          <span className="font-mono text-xs font-bold tabular-nums">
+            {overview ? currentAqi : '•'}
+          </span>
+          <span className="text-[11px] font-medium max-w-[110px] truncate">
+            {location.city || location.name}
+          </span>
+        </div>
+      </button>
+
+      {/* Nearby Monitoring Points */}
+      {nearbyPoints.map((pt) => {
+        const pos = projectPoint(pt.lat, pt.lng);
+        const colors = getMapMarkerColor(pt.aqi);
+        return (
+          <button
+            key={pt.id}
+            type="button"
+            data-testid="map-marker"
+            aria-label={`${pt.name} · AQI ${pt.aqi}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectMarker({ kind: 'nearby', ...pt });
+            }}
+            className="absolute -translate-x-1/2 -translate-y-1/2 z-10 group focus:outline-none"
+            style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
+          >
+            <div
+              className="px-2 py-1 rounded-full border-2 shadow-sm flex items-center gap-1 group-hover:scale-105 transition-transform"
+              style={{
+                backgroundColor: colors.bg,
+                borderColor: colors.border,
+                color: colors.glyph,
+              }}
+            >
+              <span className="font-mono text-[11px] font-bold tabular-nums">{pt.aqi}</span>
+              <span className="hidden sm:inline text-[10px] font-medium max-w-[85px] truncate">
+                {pt.directionLabel}
+              </span>
+            </div>
+          </button>
+        );
+      })}
+
+      {/* Selected Marker Info Card */}
+      {selectedMarker && (
+        <div
+          data-testid="map-info-window"
+          onClick={(e) => e.stopPropagation()}
+          className="absolute bottom-4 left-4 right-4 sm:left-auto sm:right-4 sm:w-80 z-30 bg-white border border-slate-200 rounded-2xl shadow-lg p-3.5 text-[#0B1F3A] space-y-2"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-sm font-bold leading-snug">{selectedMarker.name}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {selectedMarker.isEstimate
+                  ? `Estimated Regional Reading · ${selectedMarker.source}`
+                  : `Measured / Live Reading · ${selectedMarker.source}`}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectMarker(null)}
+              aria-label="Close info window"
+              className="p-1 text-slate-400 hover:text-slate-700 rounded-md"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex items-baseline gap-2.5 py-1.5 border-y border-slate-100">
+            <span
+              className="font-mono text-2xl font-bold tabular-nums"
+              style={{ color: getAqiCategory(selectedMarker.aqi).colorHex }}
+            >
+              {selectedMarker.aqi}
+            </span>
+            <div>
+              <div className="text-xs font-semibold">
+                {getAqiCategory(selectedMarker.aqi).label}
+              </div>
+              <div className="text-[11px] text-slate-600 tabular-nums">
+                PM2.5: {selectedMarker.pm25 ?? '—'} µg/m³ · PM10: {selectedMarker.pm10 ?? '—'} µg/m³
+              </div>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-700 leading-relaxed">
+            {getAqiCategory(selectedMarker.aqi).precaution}
+          </p>
+
+          {selectedMarker.kind === 'nearby' && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectLocation({
+                  lat: selectedMarker.lat,
+                  lng: selectedMarker.lng,
+                  name: selectedMarker.name,
+                  formattedAddress: selectedMarker.name,
+                });
+                onSelectMarker(null);
+              }}
+              className="w-full py-1.5 px-3 text-xs font-semibold text-white bg-cyan-600 hover:bg-cyan-700 rounded-lg transition-colors"
+            >
+              Load Dashboard for This Area
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 };
 
 export const LiveMapSection: React.FC<LiveMapSectionProps> = ({
@@ -332,9 +610,17 @@ export const LiveMapSection: React.FC<LiveMapSectionProps> = ({
                 )}
               </GoogleMap>
             ) : (
-              <div className="h-full flex items-center justify-center bg-sky-50 text-sm text-slate-600 p-6 text-center">
-                Loading Google Maps configuration...
-              </div>
+              <DemoPollutionMap
+                location={location}
+                focusCenter={focusCenter}
+                currentAqi={currentAqi}
+                overview={overview}
+                nearbyPoints={nearbyPoints}
+                showHeatmap={showHeatmap}
+                selectedMarker={selectedMarker}
+                onSelectMarker={setSelectedMarker}
+                onSelectLocation={onSelectLocation}
+              />
             )}
           </div>
 
@@ -363,7 +649,13 @@ export const LiveMapSection: React.FC<LiveMapSectionProps> = ({
               </span>
             </div>
             <span className="text-[11px] text-slate-500">
-              {showHeatmap ? 'Google US_AQI Heatmap Overlay Active' : 'Heatmap Off'}
+              {mapsApiKey
+                ? showHeatmap
+                  ? 'Google US_AQI Heatmap Overlay Active'
+                  : 'Heatmap Off'
+                : showHeatmap
+                  ? 'Demo Map · AQI Heatmap Overlay Active'
+                  : 'Demo Map · Heatmap Off'}
             </span>
           </div>
         </div>
