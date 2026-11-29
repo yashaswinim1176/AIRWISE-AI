@@ -1,0 +1,6 @@
+{
+  "name": "AIRWISE AI",
+  "description": "Breathe Smarter. Live Healthier. Urban air quality monitoring, AI assistant, live pollution maps, predictions, personal exposure estimates, and clean-air routes.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
